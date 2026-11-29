@@ -1,0 +1,137 @@
+diff --git a/crates/victory-hle/src/modules/xgamesave.rs b/crates/victory-hle/src/modules/xgamesave.rs
+index 29db201..e629300 100644
+--- a/crates/victory-hle/src/modules/xgamesave.rs
++++ b/crates/victory-hle/src/modules/xgamesave.rs
+@@ -668,6 +668,12 @@ extern "system" fn initialize_async(
+     } else {
+         Provider::open(&saves, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
+     };
++    // Local measurement, not upstream: every save call of the title's is logged.
++    tracing::info!(
++        saves = %saves.display(),
++        ok = result.is_ok(),
++        "game save: the title opened its save provider"
++    );
+     xasync::finished_with(block, (&raw const INIT).cast(), result)
+ }
+ extern "system" fn initialize_result(
+@@ -686,6 +692,9 @@ extern "system" fn quota_async(
+     provider: *const Provider,
+     block: *mut AsyncBlock,
+ ) -> HRESULT {
++    if let Some(p) = get(provider) {
++        tracing::info!(bytes_left = p.remaining(), "game save: the title asked how much room is left");
++    }
+     let result = get(provider)
+         .ok_or(E_INVALIDARG)
+         .map(|p| xasync::bytes(p.remaining() as i64));
+@@ -706,6 +715,12 @@ extern "system" fn delete_async(
+         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
+         _ => E_INVALIDARG,
+     };
++    let named = text(name);
++    tracing::info!(
++        container = named.as_deref().unwrap_or("?"),
++        result = format_args!("{:#010x}", hr as u32),
++        "game save: the title deleted a container"
++    );
+     xasync::finished(block, (&raw const DELETE).cast(), hr)
+ }
+ extern "system" fn delete_result(_: This, block: *mut AsyncBlock) -> HRESULT {
+@@ -728,6 +743,7 @@ extern "system" fn container_info(
+     if !valid_container(&name) {
+         return INVALID_CONTAINER_NAME;
+     }
++    tracing::info!(container = %name, "game save: the title asked whether a container exists");
+     report(&p.root, |n| n == name, context, callback);
+     S_OK
+ }
+@@ -741,6 +757,7 @@ extern "system" fn enumerate_containers(
+     let (Some(p), Some(callback)) = (get(provider), callback) else {
+         return E_INVALIDARG;
+     };
++    tracing::info!("game save: the title listed its containers");
+     report(&p.root, |_| true, context, callback);
+     S_OK
+ }
+@@ -808,8 +825,21 @@ extern "system" fn read_blobs(
+     let wanted = unsafe { count.as_ref() }.copied().unwrap_or(0);
+     let blobs = match read(c, names(blob_names, wanted)) {
+         Ok(blobs) => blobs,
+-        Err(hr) => return hr,
++        Err(hr) => {
++            tracing::info!(
++                container = %c.name,
++                result = format_args!("{:#010x}", hr as u32),
++                "game save: a read by the title failed"
++            );
++            return hr;
++        }
+     };
++    tracing::info!(
++        container = %c.name,
++        blobs = blobs.len(),
++        bytes = blobs.iter().map(|(_, d)| d.len()).sum::<usize>(),
++        "game save: the title read a container"
++    );
+     let bytes = layout(&blobs, out as usize);
+     if out.is_null() || size < bytes.len() {
+         return BUFFER_TOO_SMALL;
+@@ -829,7 +859,23 @@ extern "system" fn read_async(
+     block: *mut AsyncBlock,
+ ) -> HRESULT {
+     let result = match get(container) {
+-        Some(c) => read(c, names(blob_names, count)).map(|blobs| layout(&blobs, 0)),
++        Some(c) => {
++            let read = read(c, names(blob_names, count));
++            match &read {
++                Ok(blobs) => tracing::info!(
++                    container = %c.name,
++                    blobs = blobs.len(),
++                    bytes = blobs.iter().map(|(_, d)| d.len()).sum::<usize>(),
++                    "game save: the title read a container"
++                ),
++                Err(hr) => tracing::info!(
++                    container = %c.name,
++                    result = format_args!("{:#010x}", *hr as u32),
++                    "game save: a read by the title failed"
++                ),
++            }
++            read.map(|blobs| layout(&blobs, 0))
++        }
+         None => Err(E_INVALIDARG),
+     };
+     xasync::finished_with(block, (&raw const READ).cast(), result)
+@@ -879,6 +925,12 @@ extern "system" fn create_update(
+     let Some(c) = get(container) else {
+         return E_INVALIDARG;
+     };
++    let shown = text(display);
++    tracing::info!(
++        container = %c.name,
++        display = shown.as_deref().unwrap_or(""),
++        "game save: the title began a save"
++    );
+     put(
+         out,
+         give(Update {
+@@ -933,6 +985,19 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
+ 
+ extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
++    if let Some(u) = get(update) {
++        let written: usize = u.changes.iter().filter_map(|(_, d)| d.as_ref().map(Vec::len)).sum();
++        let names: Vec<&str> = u.changes.iter().map(|(n, _)| n.as_str()).collect();
++        tracing::info!(
++            container = %u.name,
++            blobs = ?names,
++            bytes = written,
++            result = format_args!("{:#010x}", hr as u32),
++            "game save: the title submitted a save (0x00000000 = written)"
++        );
++    } else {
++        tracing::info!("game save: the title submitted a save without an update");
++    }
+     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+ }
+ extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {

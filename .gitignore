@@ -1,0 +1,14 @@
+# Binaries, symbols, archives
+*.exe
+*.dll
+*.pdb
+*.symcache
+*.zip
+*.etl
+# Logs and measurement data (large)
+*.log
+*.csv
+perf/logs/
+perf/traces/
+logs-archive/
+cool_fox-launch/
